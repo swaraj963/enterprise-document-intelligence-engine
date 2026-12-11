@@ -47,7 +47,7 @@ def validate_upload(filename: str, data: bytes) -> str:
     """Verify extension AND magic bytes. Returns normalized extension."""
     ext = PurePath(filename).suffix.lower()
     if ext not in ALLOWED_EXTENSIONS:
-        raise UploadRejected("Only PDF, DOCX and TXT files are supported.")
+        raise UploadRejected("Only PDF, DOCX, TXT, MD, CSV, JSON and LOG files are supported.")
     if not data:
         raise UploadRejected("This file is empty.")
 

@@ -22,11 +22,13 @@ class Settings(BaseSettings):
     chroma_dir: Path = ROOT / "data" / "vault"
     upload_tmp_dir: Path = ROOT / "data" / "tmp"
 
-    # --- Retrieval ---
+    # --- Retrieval ( Two-Stage: Hybrid -> Cross-Encoder Rerank) ---  
     chunk_size: int = 900
     chunk_overlap: int = 150
+    retrieve_k: int = 15
     top_k: int = 5
-    min_relevance: float = 0.20  # below this, we decline without calling the LLM
+    rerank_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+    min_relevance: float = 0.20  # sigmoid-normalized reranker threshold (0.0-1.0)
 
     # --- Security ---
     max_upload_mb: int = 15

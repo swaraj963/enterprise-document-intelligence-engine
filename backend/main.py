@@ -63,7 +63,7 @@ app.add_middleware(
     allow_origins=settings.origins,
     allow_methods=["GET", "POST", "DELETE"],
     allow_headers=["Content-Type"],
-    allow_credentials=False,
+    allow_credentials=True,
     max_age=600,
 )
 
