@@ -1,84 +1,69 @@
 # Enterprise Document Intelligence Engine
 
-Upload your documents, ask questions in plain English, and get answers that cite
-the exact file and page or section they came from. If the answer isn't in your
-documents, it says so instead of guessing.
+Upload your documents (PDF, DOCX, TXT, MD, CSV, JSON, LOG), ask questions in **English or Hinglish** (even with typos or partial prompts), and get streaming answers anchored to exact source chunks with a live **Verified Source Inspector**. If the answer isn't in your vault, the engine declines instead of hallucinating.
 
-**Runs on free tiers only:** Groq (free API key) for answers, and a local
-open-source model for document understanding. No billing required
-![App screenshot](screenshot.png)
+**Runs on free tiers only:** Groq API for LLM generation, plus local CPU open-source models for embeddings and cross-encoder reranking. No billing required.
 
-![Source references](screenshot-2.png)
+## What's New in This Version
+
+- **Hybrid Retrieval + RRF Fusion:** Combines dense semantic search (`all-MiniLM-L6-v2` in ChromaDB) with lexical keyword search (`rank-bm25`) using **Reciprocal Rank Fusion (RRF)** so exact IDs, roll numbers, dates, and semantic concepts are all retrieved.
+- **Cross-Encoder Reranking:** Reranks fused candidates locally using `cross-encoder/ms-marco-MiniLM-L-6-v2` with sigmoid-normalized relevance scoring and a configurable `min_relevance` gate.
+- **Hinglish, Typo & Filename-Aware Query Engine:** Rewrites conversational/Hinglish/typo queries with multi-turn chat history, fuzzy-matches document filenames (`_doc_overview`), and supports DOCX header/section extraction.
+- **Interactive 3D RAG UI (Zero External CDNs):**
+  - **3-Layer Hybrid RAG Tensor Engine** (`BM25 + Dense -> RRF -> Cross-Encoder`) with drag-to-rotate 3D chunk arcs.
+  - **3D Isometric Rerank Score Matrix** in the Knowledge Vault showing live chunk scores and the `min_relevance` threshold plane.
+  - **Frameless Light-First Editorial Interface** over a full-screen ambient video background (`bg-ai.mp4`), 3 theme modes (`Mist`, `Amber`, `Obsidian`), clickable `[S1]`/`[S2]` **Source Inspector Drawer**, live latency/confidence telemetry, and `Ctrl+K` / `/` / `Esc` shortcuts.
 
 ## Architecture
 
 ```
-Browser (glassmorphic SPA, no external CDNs)
-   │  drag & drop upload · chat · expandable source references
+Browser (Frameless 3D SPA + Source Inspector Drawer, zero external CDNs)
+   │  drag & drop upload · SSE streaming Q&A · 3D RAG visualizations
    ▼
-FastAPI ── SecurityHeaders ── CORS ── SlowAPI rate limiter
+FastAPI ── SecurityHeaders (strict CSP) ── CORS ── SlowAPI rate limiter
    │
-   ├─ POST /api/documents  → magic-byte check → sanitize name → parse → split → embed → ChromaDB
-   ├─ POST /api/chat       → prompt-injection filter → retrieve top matches → relevance gate
-   │                          → Groq LLM (strict grounded prompt) → cited answer + confidence
-   ├─ GET  /api/documents  → vault listing
+   ├─ POST /api/documents    → magic-byte check → sanitize name → parse (PDF/DOCX/text)
+   │                           → chunk → embed (all-MiniLM-L6-v2) → ChromaDB
+   ├─ POST /api/chat/stream  → prompt-injection filter → Hinglish/context query rewrite
+   │                           → Hybrid Search (Vector + BM25 via RRF)
+   │                           → Cross-Encoder Rerank → relevance gate / _doc_overview
+   │                           → Groq LLM (strict grounded prompt) → SSE cited answer
+   ├─ GET  /api/documents    → per-tenant vault listing
    └─ DELETE /api/documents/{id}
 ```
 
 | Layer | Choice |
 |---|---|
-| LLM | Groq `openai/gpt-oss-20b` (configurable) via `langchain-groq` |
-| Embeddings | `all-MiniLM-L6-v2`, local CPU, via `langchain-huggingface` |
-| Vector store | ChromaDB, persistent in `data/vault/` |
+| LLM | Groq (`openai/gpt-oss-20b` / configurable) via `langchain-groq` |
+| Embeddings | `all-MiniLM-L6-v2` (local CPU) via `langchain-huggingface` |
+| Lexical Search | `rank-bm25` (BM25Okapi) fused via Reciprocal Rank Fusion (RRF) |
+| Reranker | `cross-encoder/ms-marco-MiniLM-L-6-v2` (local CPU) |
+| Vector Store | ChromaDB, persistent in `data/vault/` |
 | Backend | FastAPI + SlowAPI |
-| Frontend | Single-file HTML/CSS/JS, dark glassmorphism |
+| Frontend | Single-file HTML/CSS/JS + Canvas 3D + `bg-ai.mp4` |
 
-### How hallucinations are controlled (defence in depth)
-1. **Relevance gate:** if no passage is similar enough, the LLM is never called and a polite decline is returned.
-2. **Strict system prompt:** answer only from supplied context, or output a `NOT_FOUND` sentinel, which is converted to a friendly decline.
-3. **Mandatory citations:** every claim must carry a source tag; the UI only shows references the answer actually used.
-4. **Temperature 0.**
+### Hallucination Control (Defence in Depth)
+1. **Relevance & Rerank Gate:** Cross-encoder probability scores filter weak matches (`min_relevance`), with filename-aware overview fallback when documents exist.
+2. **Strict Grounded System Prompt:** Answers only from `[S1]`, `[S2]` context chunks, or outputs a `NOT_FOUND` sentinel converted to a safe decline.
+3. **Mandatory Inline Citations:** Claims link directly to verifiable source chunks inspectable in the slide-over Source Inspector Drawer.
+4. **Temperature 0:** Deterministic, non-speculative generation.
 
 ### Security
-- Uploads: extension allow-list (PDF/DOCX/TXT), **magic-byte verification**, DOCX internal structure check, zip-bomb guard, UTF-8 check for text, bounded streaming read, size cap.
-- Filenames sanitized (path components stripped, control characters removed); files are stored under **server-generated UUID names** and deleted right after processing.
-- SlowAPI rate limits: 15 chat requests/min per client, 6 uploads/min (configurable).
-- Prompt-injection guard on questions (pattern screening, Unicode/control-character normalization) **and** on retrieved document text (indirect injection), plus delimiter-based prompting.
-- Secrets only from `.env` (`SecretStr`, never logged or returned); `.env` is git-ignored.
-- Headers: CSP, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `no-store` on API responses. CORS limited to configured origins.
-- Generic error messages to clients; details only in server logs. API docs disabled unless `DEBUG=true`.
-- UI renders all model and document text via HTML escaping (no XSS through documents).
+- **Upload Hardening:** Extension allow-list (`.pdf`, `.docx`, `.txt`, `.md`, `.csv`, `.json`, `.log`), magic-byte verification, DOCX zip-bomb guard (`200 MB`), UTF-8 validation, `15 MB` size cap, and UUID filenames deleted after indexing.
+- **Rate Limiting & Injection Guard:** SlowAPI rate limits (`15/min` chat, `6/min` uploads), prompt-injection screening on both queries and retrieved document chunks.
+- **Strict Headers & Tenant Isolation:** HMAC-signed `HttpOnly`, `SameSite=Strict` session cookies isolate each user's vault; strict `Content-Security-Policy` (`script-src 'self' 'unsafe-inline'`), `X-Frame-Options`, `no-store` on API responses, and HTML-escaped rendering.
 
 ## Setup
 
 ```bash
-git clone <your-repo> && cd document-intelligence
-python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
+git clone https://github.com/swaraj963/enterprise-document-intelligence-engine.git
+cd enterprise-document-intelligence-engine
+python -m venv .venv
+# Windows: .venv\Scripts\activate
+# Linux/Mac: source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env                                   # then paste your free Groq key
-touch backend/__init__.py                              # if not already present
+cp .env.example .env   # add your free GROQ_API_KEY and SESSION_SECRET
 uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
 
-Open http://localhost:8000. The first launch downloads the small embedding model (needs internet once).
-
-Add `.gitignore`:
-```
-.env
-.venv/
-data/
-__pycache__/
-```
-
-## Production notes
-- Put it behind HTTPS (Caddy, Nginx, or a cloud load balancer) and set `ALLOWED_ORIGINS` to your domain.
-- SlowAPI uses in-memory counters. For multiple workers or instances, configure a Redis storage URI.
-- - **Private vaults:** each browser gets an unguessable, HMAC-signed, HttpOnly, SameSite=Strict
-  session cookie. Every chunk is tagged with that tenant id, and every search, list and delete
-  is filtered by it, so visitors can't see each other's documents. Clearing cookies means losing
-  access to that vault (the data stays on the server until you purge `data/vault/`).
-  For named user accounts, swap the cookie tenant id for the authenticated user's id.
-- Set `SESSION_SECRET` in production and `COOKIE_SECURE=true` behind HTTPS.
-## Swapping the LLM to Gemini (free tier)
-`pip install langchain-google-genai`, then replace `ChatGroq` in `rag_engine.py` with
-`ChatGoogleGenerativeAI(model="<current flash model>", google_api_key=...)`.
+Open `http://127.0.0.1:8000`. The first launch downloads the local embedding and cross-encoder models once.
